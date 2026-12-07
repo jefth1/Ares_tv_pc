@@ -57,14 +57,24 @@ class MpvPlayer:
         ]
         if live:
             args.extend(["--cache-secs=3", "--cache-pause=no"])
+        env = None
         if self.wid is not None:
             args.append(f"--wid={int(self.wid)}")
+            if os.name == "posix":
+                # En una sesión Wayland mpv prefiere su backend Wayland, que
+                # ignora --wid y abre una ventana aparte: el vídeo se ve fuera
+                # del reproductor y en pantalla completa queda en negro.
+                # Se fuerza X11 (XWayland), igual que la interfaz GTK.
+                env = dict(os.environ)
+                env.pop("WAYLAND_DISPLAY", None)
+                env.pop("WAYLAND_SOCKET", None)
+                args.append("--gpu-context=x11egl,x11vk,x11")
         if start and start > 0:
             args.append(f"--start={max(0, float(start)):.1f}")
         self.proc = subprocess.Popen(
             args + ["--playlist=-"],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, env=env,
         )
         try:
             self.proc.stdin.write((url + "\n").encode("utf-8"))
