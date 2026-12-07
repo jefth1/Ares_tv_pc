@@ -60,6 +60,10 @@ class MpvPlayer:
         env = None
         if self.wid is not None:
             args.append(f"--wid={int(self.wid)}")
+            # mpv no captura ratón ni teclado ni toca el cursor: los eventos
+            # llegan a la interfaz, que muestra/oculta controles y cursor.
+            args.extend(["--input-cursor=no", "--input-vo-keyboard=no",
+                         "--cursor-autohide=no"])
             if os.name == "posix":
                 # En una sesión Wayland mpv prefiere su backend Wayland, que
                 # ignora --wid y abre una ventana aparte: el vídeo se ve fuera

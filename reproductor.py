@@ -87,12 +87,20 @@ class Ventana(VistasMixin, DetalleMixin, CuentaMixin, PlayerMixin, Gtk.Window):
         self._fin_pendiente = False
         self._error_visible = False
         self._cursor_oculto = False
+        self._pantalla_menu = False
+        self._controles_visibles = True
+        self._sobre_controles = False
+        self._ultimo_puntero = None
+        self._ultima_actividad = 0
 
         self.headerbar = self._construir_header()
         self.set_titlebar(self.headerbar)
         self._construir_shell()
         self.connect("destroy", self._cerrar)
         self.connect("key-press-event", self._tecla)
+        self.add_events(Gdk.EventMask.POINTER_MOTION_MASK)
+        self.connect("motion-notify-event", self._movimiento_reproductor)
+        self.connect("window-state-event", self._estado_ventana)
         self.show_all()
         try:
             import signal
@@ -135,6 +143,9 @@ class Ventana(VistasMixin, DetalleMixin, CuentaMixin, PlayerMixin, Gtk.Window):
         barra = Gtk.HeaderBar()
         barra.set_show_close_button(True)
         barra.set_title("")
+        # GtkWindow copia su título al HeaderBar (p. ej. el de la película al
+        # reproducir): un título propio vacío evita que tape las pestañas.
+        barra.set_custom_title(Gtk.Box())
         barra.get_style_context().add_class("app-header")
 
         marca = caja(False, 10)
@@ -162,6 +173,15 @@ class Ventana(VistasMixin, DetalleMixin, CuentaMixin, PlayerMixin, Gtk.Window):
         self.search.connect("stop-search", lambda e: self._limpiar_busqueda())
         barra.pack_end(self.search)
 
+        self._btn_pantalla_menu = Gtk.Button()
+        self._btn_pantalla_menu.set_relief(Gtk.ReliefStyle.NONE)
+        self._btn_pantalla_menu.get_style_context().add_class("icon")
+        self._btn_pantalla_menu.add(icono("view-fullscreen-symbolic", 16))
+        self._btn_pantalla_menu.set_tooltip_text("Pantalla completa (F11)")
+        self._btn_pantalla_menu.set_valign(Gtk.Align.CENTER)
+        self._btn_pantalla_menu.connect("clicked", lambda _w: self._alternar_pantalla_menu())
+        barra.pack_end(self._btn_pantalla_menu)
+
         self._avatar_btn = Gtk.Button()
         self._avatar_btn.set_relief(Gtk.ReliefStyle.NONE)
         self._avatar_btn.get_style_context().add_class("avatar")
@@ -172,10 +192,20 @@ class Ventana(VistasMixin, DetalleMixin, CuentaMixin, PlayerMixin, Gtk.Window):
         self._avatar_btn.set_tooltip_text("Mi cuenta")
         self._avatar_btn.connect("clicked", lambda _w: self.go("Mi cuenta"))
         barra.pack_end(self._avatar_btn)
+        # Piezas que se mueven a la barra interna en pantalla completa,
+        # en el orden en que se empaquetan (inicio y final).
+        self._header_inicio = [marca, self._nav_box]
+        self._header_fin = [self.search, self._btn_pantalla_menu, self._avatar_btn]
         return barra
 
     def _construir_shell(self):
         raiz = caja(True, 0, "app-root")
+        # GTK oculta la barra de título en pantalla completa: esta barra
+        # interna recibe sus piezas mientras el menú está a pantalla completa.
+        self._header_fs = Gtk.HeaderBar()
+        self._header_fs.get_style_context().add_class("app-header")
+        self._header_fs.set_no_show_all(True)
+        raiz.pack_start(self._header_fs, False, False, 0)
         self.overlay = Gtk.Overlay()
         self.content = caja(True, 0)
         self.overlay.add(self.content)
@@ -636,14 +666,70 @@ class Ventana(VistasMixin, DetalleMixin, CuentaMixin, PlayerMixin, Gtk.Window):
     def _restaurar_ventana(self):
         self._en_reproductor = False
         try:
-            ventana = self.get_window()
-            if ventana and ventana.get_state() & Gdk.WindowState.FULLSCREEN:
-                self.unfullscreen()
+            # El reproductor quita la decoración (y con ella la barra de
+            # pestañas); hay que devolverla al volver al menú.
+            self.set_decorated(True)
             self.headerbar.show()
+            # El menú vuelve al modo de pantalla que tenía antes de reproducir.
+            if self._pantalla_menu and not self._es_pantalla_completa():
+                self.fullscreen()
+            elif not self._pantalla_menu and self._es_pantalla_completa():
+                self.unfullscreen()
             self.set_title("AresTV")
         except Exception:  # noqa: BLE001
             pass
         self.show_all()
+        self._ubicar_header()
+
+    # ------------------------------------------------------------------ pantalla completa
+    def _es_pantalla_completa(self):
+        ventana = self.get_window()
+        return bool(ventana and ventana.get_state() & Gdk.WindowState.FULLSCREEN)
+
+    def _alternar_pantalla_menu(self):
+        self._pantalla_menu = not self._es_pantalla_completa()
+        if self._pantalla_menu:
+            self.fullscreen()
+        else:
+            self.unfullscreen()
+
+    def _estado_ventana(self, _widget, evento):
+        if not evento.changed_mask & Gdk.WindowState.FULLSCREEN:
+            return False
+        if self._en_reproductor:
+            self._actualizar_boton_pantalla()
+        else:
+            # Incluye entrar/salir con atajos del gestor de ventanas.
+            self._pantalla_menu = bool(evento.new_window_state
+                                       & Gdk.WindowState.FULLSCREEN)
+            self._ubicar_header()
+        return False
+
+    def _ubicar_header(self):
+        """Pone las piezas de la barra en la de título o en la interna."""
+        en_menu = not self._en_reproductor
+        interna = en_menu and self._pantalla_menu
+        destino = self._header_fs if interna else self.headerbar
+        piezas = self._header_inicio + self._header_fin
+        if any(p.get_parent() is not destino for p in piezas):
+            for pieza in piezas:
+                padre = pieza.get_parent()
+                if padre is not None and padre is not destino:
+                    padre.remove(pieza)
+            for pieza in self._header_inicio:
+                if pieza.get_parent() is None:
+                    destino.pack_start(pieza)
+            for pieza in self._header_fin:
+                if pieza.get_parent() is None:
+                    destino.pack_end(pieza)
+        self._header_fs.set_visible(interna)
+        nombre = "view-restore-symbolic" if interna else "view-fullscreen-symbolic"
+        for hijo in self._btn_pantalla_menu.get_children():
+            if isinstance(hijo, Gtk.Image):
+                hijo.set_from_icon_name(nombre, Gtk.IconSize.BUTTON)
+                hijo.set_pixel_size(16)
+        self._btn_pantalla_menu.set_tooltip_text(
+            "Salir de pantalla completa (F11)" if interna else "Pantalla completa (F11)")
 
     def _notificar(self, texto, tipo="info"):
         if self._toast_timer:
@@ -735,9 +821,15 @@ class Ventana(VistasMixin, DetalleMixin, CuentaMixin, PlayerMixin, Gtk.Window):
                 return True
         if self._en_reproductor:
             return self._tecla_reproductor(evento)
+        if evento.keyval == Gdk.KEY_F11:
+            self._alternar_pantalla_menu()
+            return True
         if evento.keyval == Gdk.KEY_Escape:
             if self.tab_actual == "Buscar":
                 self._limpiar_busqueda()
+                return True
+            if self._es_pantalla_completa():
+                self._alternar_pantalla_menu()
                 return True
         return False
 

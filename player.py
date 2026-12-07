@@ -58,10 +58,16 @@ class PlayerMixin:
             self.set_title(self._player_titulo)
         except Exception:  # noqa: BLE001
             pass
+        self._ubicar_header()
         self._construir_reproductor(kind, row, serie, temporada)
         self.show_all()
         self._fin_panel.hide()
         self._siguiente_panel.hide()
+        self._controles_visibles = True
+        self._sobre_controles = False
+        self._ultimo_puntero = None
+        self._ultima_actividad = time.monotonic()
+        self._actualizar_boton_pantalla()
         self.present()
         self._player_url = url
         self._player_inicio = posicion
@@ -148,6 +154,11 @@ class PlayerMixin:
         self._video.get_style_context().add_class("player-video")
         self._video.set_hexpand(True)
         self._video.set_vexpand(True)
+        # mpv no captura el ratón: el movimiento y los clics sobre el vídeo
+        # llegan aquí (y suben a la ventana) para mostrar los controles.
+        self._video.add_events(Gdk.EventMask.POINTER_MOTION_MASK
+                               | Gdk.EventMask.BUTTON_PRESS_MASK)
+        self._video.connect("button-press-event", self._clic_video)
         self._zona_video.add(self._video)
         self._fin_panel = self._construir_fin()
         self._zona_video.add_overlay(self._fin_panel)
@@ -162,6 +173,7 @@ class PlayerMixin:
 
         # Controles --------------------------------------------------------
         barra = caja(True, 7, "player-bottom")
+        self._barra_inferior = barra
         meter(raiz, barra)
 
         fila_seek = caja(False, 10)
@@ -306,6 +318,7 @@ class PlayerMixin:
         self._pausado = not self._pausado
         self.player.command("set_property", "pause", self._pausado)
         self._actualizar_boton_pausa()
+        self._actividad_reproductor()
 
     def _actualizar_boton_pausa(self):
         if not getattr(self, "_btn_pausa", None):
@@ -402,15 +415,95 @@ class PlayerMixin:
         self.player.command("set_property", "aid" if tipo == "audio" else "sid", ident)
 
     def _alternar_pantalla(self):
-        ventana = self.get_window()
-        if ventana and ventana.get_state() & Gdk.WindowState.FULLSCREEN:
+        if self._es_pantalla_completa():
             self.unfullscreen()
-            self._barra_superior.show()
-            self._poner_icono(self._btn_pantalla, "view-fullscreen-symbolic", 17)
         else:
             self.fullscreen()
-            self._barra_superior.hide()
-            self._poner_icono(self._btn_pantalla, "view-restore-symbolic", 17)
+        self._actividad_reproductor()
+
+    def _actualizar_boton_pantalla(self):
+        boton_pantalla = getattr(self, "_btn_pantalla", None)
+        if not self._en_reproductor or boton_pantalla is None:
+            return
+        nombre = ("view-restore-symbolic" if self._es_pantalla_completa()
+                  else "view-fullscreen-symbolic")
+        self._poner_icono(boton_pantalla, nombre, 17)
+
+    # ------------------------------------------------------------------ controles
+    # Los controles se ocultan tras unos segundos sin actividad mientras se
+    # reproduce, y reaparecen al mover el ratón, pulsar una tecla o pausar.
+    OCULTAR_CONTROLES_TRAS = 3.0
+
+    def _actividad_reproductor(self):
+        self._ultima_actividad = time.monotonic()
+        self._mostrar_controles()
+
+    def _movimiento_reproductor(self, _widget, evento):
+        if not self._en_reproductor:
+            return False
+        punto = (round(evento.x_root), round(evento.y_root))
+        # Mostrar u ocultar barras redistribuye la ventana y puede generar
+        # eventos de movimiento sin que el ratón se haya movido: se ignoran.
+        if punto == self._ultimo_puntero:
+            return False
+        self._ultimo_puntero = punto
+        self._sobre_controles = self._puntero_en_controles(*punto)
+        self._actividad_reproductor()
+        return False
+
+    def _puntero_en_controles(self, x, y):
+        for barra in (self._barra_superior, self._barra_inferior):
+            if not barra.get_visible() or barra.get_window() is None:
+                continue
+            area = barra.get_allocation()
+            ox, oy = barra.get_window().get_root_coords(area.x, area.y)
+            if ox <= x < ox + area.width and oy <= y < oy + area.height:
+                return True
+        return False
+
+    def _clic_video(self, _widget, evento):
+        if evento.type == Gdk.EventType._2BUTTON_PRESS and evento.button == 1:
+            self._alternar_pantalla()
+        else:
+            self._actividad_reproductor()
+        return False
+
+    def _mostrar_controles(self):
+        if not self._en_reproductor or self._controles_visibles:
+            return
+        self._controles_visibles = True
+        self._barra_superior.show()
+        self._barra_inferior.show()
+        self._cursor_video(True)
+
+    def _ocultar_controles(self):
+        if not self._en_reproductor or not self._controles_visibles:
+            return
+        self._controles_visibles = False
+        self._sobre_controles = False
+        self._barra_superior.hide()
+        self._barra_inferior.hide()
+        self._cursor_video(False)
+
+    def _cursor_video(self, visible):
+        ventana = self._video.get_window() if getattr(self, "_video", None) else None
+        if ventana is None:
+            return
+        cursor = None
+        if not visible:
+            cursor = Gdk.Cursor.new_for_display(ventana.get_display(),
+                                                Gdk.CursorType.BLANK_CURSOR)
+        ventana.set_cursor(cursor)
+
+    def _puede_ocultar_controles(self):
+        if not self._controles_visibles or not self.player or not self.player.running:
+            return False
+        if (self._pausado or self._arrastrando or self._error_visible
+                or self._sobre_controles or self._fin_panel.get_visible()):
+            return False
+        if self._audio_btn.get_active() or self._sub_btn.get_active():
+            return False
+        return time.monotonic() - self._ultima_actividad >= self.OCULTAR_CONTROLES_TRAS
 
     # ------------------------------------------------------------------ estado
     def _tick(self):
@@ -446,6 +539,10 @@ class PlayerMixin:
         if self._pausado != bool(self.player.get("pause")):
             self._pausado = bool(self.player.get("pause"))
             self._actualizar_boton_pausa()
+            if self._pausado:
+                self._mostrar_controles()
+        if self._puede_ocultar_controles():
+            self._ocultar_controles()
         return True
 
     def _reincrustar(self, xid):
@@ -544,12 +641,14 @@ class PlayerMixin:
         self._fin_titulo.set_text("Reproducción terminada")
         self._fin_texto.set_text(self._player_titulo)
         self._fin_panel.show_all()
+        self._mostrar_controles()
 
     def _mostrar_error_player(self, mensaje):
         self._fin_titulo.set_text("No se pudo reproducir")
         self._fin_texto.set_text(mensaje)
         self._fin_panel.show_all()
         self._error_visible = True
+        self._mostrar_controles()
 
     def _repetir(self):
         ctx = self._player_ctx
@@ -681,6 +780,7 @@ class PlayerMixin:
 
     # ------------------------------------------------------------------ teclado
     def _tecla_reproductor(self, evento):
+        self._actividad_reproductor()
         if evento.keyval == Gdk.KEY_Escape:
             ventana = self.get_window()
             if ventana and ventana.get_state() & Gdk.WindowState.FULLSCREEN:
@@ -700,7 +800,7 @@ class PlayerMixin:
             self._volumen.set_value(valor)
             self._volumen_cambiado(self._volumen, None, valor)
             return True
-        if evento.keyval in (Gdk.KEY_f, Gdk.KEY_F):
+        if evento.keyval in (Gdk.KEY_f, Gdk.KEY_F, Gdk.KEY_F11):
             self._alternar_pantalla()
             return True
         if evento.keyval in (Gdk.KEY_m, Gdk.KEY_M):
