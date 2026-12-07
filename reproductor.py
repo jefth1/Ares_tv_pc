@@ -83,6 +83,7 @@ class Ventana(VistasMixin, DetalleMixin, CuentaMixin, PlayerMixin, Gtk.Window):
         self._pausado = False
         self._arrastrando = False
         self._siguiente = None
+        self._wid_mpv = None
         self._fin_pendiente = False
         self._error_visible = False
         self._cursor_oculto = False
@@ -112,27 +113,8 @@ class Ventana(VistasMixin, DetalleMixin, CuentaMixin, PlayerMixin, Gtk.Window):
                 pix = Gdk.pixbuf_get_from_window(ventana, 0, 0, ancho, alto)
                 if pix is not None:
                     pix.savev("/tmp/opencode/ventana.png", "png", [], [])
-                    print("captura", ancho, alto, "alloc", self.get_size(), "xid", ventana.get_xid(), "state", ventana.get_state(), flush=True)
-                def rec(w, depth=0):
-                    if depth > 2:
-                        return
-                    a = w.get_allocation()
-                    print("  " * depth, type(w).__name__, a.width, a.height, "vis", w.get_visible(), flush=True)
-                    if hasattr(w, "get_children"):
-                        for c in w.get_children():
-                            rec(c, depth + 1)
-                rec(self.content)
-                if self.player:
-                    print("PLAYER", self.player.running, self.player.position(),
-                          "tick", self._tick_id, flush=True)
-                disp = Gdk.Display.get_default()
-                if disp:
-                    for i in range(disp.get_n_monitors()):
-                        mon = disp.get_monitor(i)
-                        g = mon.get_geometry(); w = mon.get_workarea()
-                        print("mon", i, (g.x, g.y, g.width, g.height), (w.x, w.y, w.width, w.height), mon.get_scale_factor(), flush=True)
-        except Exception as error:  # noqa: BLE001
-            print("captura error", error, flush=True)
+        except Exception:  # noqa: BLE001
+            pass
         return True
 
     # ------------------------------------------------------------------ arranque
@@ -368,8 +350,6 @@ class Ventana(VistasMixin, DetalleMixin, CuentaMixin, PlayerMixin, Gtk.Window):
                     self._reproducir(kind, row, resume=False, start=0,
                                      volver=lambda: self.go("Inicio"))
         except Exception as error:  # noqa: BLE001
-            import traceback
-            traceback.print_exc()
             print("ARESTV_VIEW:", error, file=sys.stderr, flush=True)
 
     # ------------------------------------------------------------------ identidad

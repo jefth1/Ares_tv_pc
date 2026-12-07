@@ -72,10 +72,8 @@ class PlayerMixin:
             return False
         kind = self._player_ctx["kind"]
         live = kind == "live"
-        try:
-            xid = self._xid_video()
-        except Exception:  # noqa: BLE001
-            xid = None
+        xid = self._xid_actual()
+        self._wid_mpv = xid
         self._video_incrustado = xid is not None
         try:
             self.player = MpvPlayer(wid=xid, volume=self.state.get("volumen", 100))
@@ -94,11 +92,16 @@ class PlayerMixin:
         self._tick_id = GLib.timeout_add(500, self._tick)
         return False
 
-    def _xid_video(self):
-        self._video.realize()
-        ventana = self._video.get_window()
-        if ventana is not None and hasattr(ventana, "get_xid"):
-            return ventana.get_xid()
+    def _xid_actual(self):
+        """XID de la superficie donde se incrusta mpv, si existe."""
+        try:
+            self._video.realize()
+            ventana = self._video.get_window()
+            if ventana is not None and hasattr(ventana, "get_xid"):
+                xid = ventana.get_xid()
+                return xid or None
+        except Exception:  # noqa: BLE001
+            pass
         return None
 
     def _url_reproduccion(self, kind, row):
@@ -416,6 +419,15 @@ class PlayerMixin:
         if not self.player.running:
             self._proceso_terminado()
             return False
+        if self._video_incrustado and self._wid_mpv:
+            actual = self._xid_actual()
+            if actual and actual != self._wid_mpv:
+                # GTK o el gestor de ventanas recreó la superficie X
+                # (p. ej. al entrar en pantalla completa): reincrustar mpv
+                # para que el vídeo no se escape a una ventana aparte.
+                self._reincrustar(actual)
+                if not self.player:
+                    return False
         pos, dur, pct = self.player.position()
         kind = self._player_ctx["kind"]
         if isinstance(pos, (int, float)) and pos >= 0:
@@ -435,6 +447,35 @@ class PlayerMixin:
             self._pausado = bool(self.player.get("pause"))
             self._actualizar_boton_pausa()
         return True
+
+    def _reincrustar(self, xid):
+        """Reincia mpv en una superficie X nueva conservando posición y pausa."""
+        viejo = self.player
+        live = self._player_ctx["kind"] == "live"
+        pos = 0
+        if not live:
+            try:
+                p, _d, _pct = viejo.position()
+                if isinstance(p, (int, float)) and p > 0:
+                    pos = p
+            except Exception:  # noqa: BLE001
+                pass
+        pausado = self._pausado
+        self._wid_mpv = xid
+        try:
+            viejo.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.player = MpvPlayer(wid=xid, volume=self.state.get("volumen", 100))
+            self.player.start(self._player_url, start=pos, live=live,
+                              title=self._player_titulo)
+            if pausado:
+                self.player.command("set_property", "pause", True)
+        except MpvError as error:
+            self.player = None
+            self._mostrar_error_player(str(error))
+        return False
 
     def _estado_subtitulo(self):
         if self._player_ctx["kind"] == "live":
@@ -636,6 +677,7 @@ class PlayerMixin:
             self.player = None
         self._arrastrando = False
         self._pausado = False
+        self._wid_mpv = None
 
     # ------------------------------------------------------------------ teclado
     def _tecla_reproductor(self, evento):
