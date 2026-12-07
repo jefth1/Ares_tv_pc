@@ -1,0 +1,7 @@
+AresTV PC · Escritorio
+Conecta tu cuenta Xtream por HTTPS o importa tu proveedor de Hypnotix en Linux.
+Usa Inicio, TV en vivo, Películas, Series y Mi cuenta para navegar. Para buscar en todo el catálogo pulsa Ctrl K, escribe el título y pulsa Enter.
+En cada catálogo puedes filtrar por categoría o Mi lista y ordenar los resultados. Abre una serie para elegir temporada y episodio.
+Mi cuenta consulta el estado y el vencimiento al proveedor. Los favoritos y el progreso registrado se guardan por cuenta en este equipo.
+El video usa mpv integrado en Linux con X11/XWayland. En otros entornos se abre la ventana de mpv.
+Windows requiere Python 3, PyGObject, GTK 3, pycairo y requests en el mismo entorno, y mpv disponible. Abrir AresTV.cmd reconoce MSYS2 UCRT64. Pendiente de prueba en Windows.
